@@ -1,0 +1,157 @@
+x-spark-common: &spark-common
+  image: bitnami/spark:latest
+  user: "0:0"
+  volumes:
+    - ./jobs:/opt/bitnami/spark/jobs
+  depends_on:
+    - spark-master
+  environment:
+    SPARK_MODE: Worker
+    SPARK_WORKER_CORES: 2
+    SPARK_WORKER_MEMORY: 1g
+    SPARK_MASTER_URL: spark://spark-master:7077
+    HOME: /tmp
+
+    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+    AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-eu-west-1}
+    SPARK_SUBMIT_ARGS: >
+      --conf spark.jars.ivy=/tmp/.ivy2
+      --conf spark.hadoop.hadoop.security.authentication=simple
+      --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.hadoop:hadoop-aws:3.3.4
+
+    PATH: /opt/bitnami/python/bin:/opt/bitnami/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PYSPARK_PYTHON: /opt/bitnami/python/bin/python3
+  command:
+    - sh
+    - -lc
+    - |
+      # Méthode B : s'assurer qu'un user 1001 existe pour Hadoop
+      getent passwd 1001 \
+        || useradd -u 1001 -o -g 0 -M -s /bin/sh sparkuser \
+        || echo 'sparkuser:x:1001:0:Spark:/tmp:/bin/sh' >> /etc/passwd
+      
+      # Générer spark-defaults.conf DANS le conteneur (avec provider Env)
+      cat > /opt/bitnami/spark/conf/spark-defaults.conf <<EOF
+      spark.hadoop.hadoop.security.authentication  simple
+      spark.jars.ivy                                /tmp/.ivy2
+      spark.hadoop.fs.s3a.aws.credentials.provider  com.amazonaws.auth.EnvironmentVariableCredentialsProvider
+      spark.jars.packages                           org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.hadoop:hadoop-aws:3.3.4
+      # (optionnel si besoin d’un endpoint spécifique)
+      # spark.hadoop.fs.s3a.endpoint                s3.\${AWS_DEFAULT_REGION}.amazonaws.com
+      EOF
+
+      # Lancer le worker sous sparkuser en PRÉSERVANT l'environnement (incl. AWS_*)
+      exec su -m -s /bin/sh -c 'exec bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077' sparkuser
+  networks:
+    - datamasterylab
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    hostname: zookeeper
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    healthcheck:
+      test: ['CMD', 'bash', '-c', "echo 'ruok' | nc localhost 2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - datamasterylab
+
+  broker:
+    image: confluentinc/cp-server:7.4.0
+    hostname: broker
+    container_name: broker
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://broker:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_METRIC_REPORTERS: io.confluent.metrics.reporter.ConfluentMetricsReporter
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_CONFLUENT_LICENSE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_CONFLUENT_BALANCER_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+      KAFKA_CONFLUENT_SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      CONFLUENT_METRICS_REPORTER_BOOTSTRAP_SERVERS: broker:29092
+      CONFLUENT_METRICS_REPORTER_TOPIC_REPLICAS: 1
+      CONFLUENT_METRICS_ENABLE: 'false'
+      CONFLUENT_SUPPORT_CUSTOMER_ID: 'anonymous'
+    healthcheck:
+      test: [ 'CMD', 'bash', '-c', "nc -z localhost 9092" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - datamasterylab
+
+  spark-master:
+    image: bitnami/spark:latest
+    container_name: spark-master
+    user: "0:0"
+    volumes:
+      - ./jobs:/opt/bitnami/spark/jobs
+    environment:
+      USER: root
+      JAVA_TOOL_OPTIONS: -Duser.name=root
+      HADOOP_USER_NAME: root
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-eu-west-1}
+      SPARK_SUBMIT_ARGS: >
+        --conf spark.jars.ivy=/tmp/.ivy2
+        --conf spark.hadoop.hadoop.security.authentication=simple
+        --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.hadoop:hadoop-aws:3.3.4
+
+      PATH: /opt/bitnami/python/bin:/opt/bitnami/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      PYSPARK_PYTHON: /opt/bitnami/python/bin/python3
+
+    command:
+      - sh
+      - -lc
+      - |
+        getent passwd 1001 \
+          || useradd -u 1001 -o -g 0 -M -s /bin/sh sparkuser \
+          || echo 'sparkuser:x:1001:0:Spark:/tmp:/bin/sh' >> /etc/passwd
+        
+        cat > /opt/bitnami/spark/conf/spark-defaults.conf <<EOF
+        spark.hadoop.hadoop.security.authentication  simple
+        spark.jars.ivy                                /tmp/.ivy2
+        spark.hadoop.fs.s3a.aws.credentials.provider  com.amazonaws.auth.EnvironmentVariableCredentialsProvider
+        spark.jars.packages                           org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.hadoop:hadoop-aws:3.3.4
+        # spark.hadoop.fs.s3a.endpoint                s3.\${AWS_DEFAULT_REGION}.amazonaws.com
+        EOF
+        
+        exec su -m -s /bin/sh -c 'exec bin/spark-class org.apache.spark.deploy.master.Master' sparkuser
+    ports:
+      - "9090:8080"
+      - "7077:7077"
+    networks:
+      - datamasterylab
+
+  spark-worker-1:
+    <<: *spark-common
+
+  spark-worker-2:
+    <<: *spark-common
+
+networks:
+  datamasterylab:
