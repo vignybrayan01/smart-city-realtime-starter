@@ -12,8 +12,8 @@ def main():
                 "org.apache.hadoop:hadoop-aws:3.3.4,"
                 "com.amazonaws:aws-java-sdk:1.11.469") \
         .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem") \
-        .config("spark.hadoop.fs.s3a.access.key", "AKIA57VDLKO26GWKAY4C") \
-        .config("spark.hadoop.fs.s3a.secret.key", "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") \
+        .config("spark.hadoop.fs.s3a.access.key", "") \
+        .config("spark.hadoop.fs.s3a.secret.key", "") \
         .config("spark.hadoop.fs.s3a.aws.credentials.provider", "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider") \
         .getOrCreate()
 
